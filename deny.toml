@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Furkan Köykıran
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Unicode-3.0",
+  "Zlib",
+  "MPL-2.0",
+  "BSD-3-Clause",
+  "BSD-2-Clause",
+  "ISC",
+  "CDLA-Permissive-2.0",
+  "AGPL-3.0-or-later",
+]
+
+[bans]
+multiple-versions = "warn"
+deny = [
+  { name = "chrono" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

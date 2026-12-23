@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Furkan Köykıran
+#
+# Strict local-lab scope example. Loopback is blocked unless allow_loopback is
+# true and an explicit CIDR is allowlisted. Copy to scope.toml and edit for
+# your own authorized targets.
+
+schema_version = 1
+engagement = "local-lab"
+mode = "active"
+allow_loopback = true
+allow_deep = false
+allow_external_tools = false
+max_rps = 5.0
+timeout_ms = 5000
+max_body_bytes = 1048576
+max_requests = 100
+methods = ["GET", "HEAD", "OPTIONS"]
+
+[deny]
+domains = ["*.internal"]
+paths = ["/admin/delete", "/logout"]
+methods = ["DELETE", "PUT", "PATCH"]
+
+[[targets]]
+name = "local-lab"
+domains = ["127.0.0.1"]
+cidrs = ["127.0.0.1/32"]
+url_prefixes = ["http://127.0.0.1:8080/"]
+methods = ["GET", "HEAD", "OPTIONS"]
+excluded_paths = ["/admin/shutdown"]

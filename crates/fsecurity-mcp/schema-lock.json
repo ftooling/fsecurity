@@ -1,0 +1,15 @@
+{
+  "lock_version": 1,
+  "tools": {
+    "audit_workspace": "e568a465aa67bb90de9bd56cfb1299b94f8756157e3c1b556c8d7ae0ad21685c",
+    "check_cors_headers": "028de6df216f8fc28d2bfa968cdbbd614e99ec3f5204a2418c7a595da38b915a",
+    "export_report": "f82dc474ce857d5342b0e3cfa328ef7bebcffcbafa6b4b7d2bfba717662d6ffd",
+    "list_findings": "d56bcb3ffc5a7d5c580c49893f9873fcc4547fcc2fde05a11046d9bac42ab956",
+    "panel_snapshot": "3e86e17fc43967ec8e782a38584cf7e00343a20c4feb3b2dc0685d0e8a86de29",
+    "probe_http_surface": "726e6d2772255080fd80545ea40428b9a745444de84977a9bfa8114eec218bb7",
+    "record_finding": "e25fe29f8f955f160653681308f5a93f7590d905be783fd6c87d902cb55ac690",
+    "scan_secrets": "d659e37666feff13687289913fdc0ac84da3fbe489b62bfe3e2015445594c136",
+    "scope_status": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+    "scope_validate": "486a3c63ed3373188964519a7d5546e2cf16fb5a03bd4ec70fb3fa5313ce90b8"
+  }
+}
