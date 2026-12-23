@@ -37,6 +37,9 @@ Capability gates enforced by the host:
 - `[[tools]]` requires `tools.register`; `[[commands]]` requires
   `commands.register` (or `process`); `[[middlewares]]` requires
   `middleware.tool`; `[[mcp_bridges]]` requires `mcp.bridge`.
+- Every mode's `required_capabilities` must be a subset of the top-level
+  `capabilities` array; activating a mode whose requirement is not declared
+  fails with `mode_capability_missing`.
 
 ## `[vertical]`
 
@@ -63,7 +66,7 @@ Capability gates enforced by the host:
 | `permission_profile` | string | One of `ask`, `plan`, `auto-edit`, `swarm-auto` |
 | `system_prompt_append` | string | Text appended to the host system prompt in this mode, at most 32 KiB; no control characters except newline, tab, carriage return |
 | `default_tools` | array | Optional tool names, at most 64 entries of 1..=128 bytes |
-| `required_capabilities` | array | Every entry must be in the capability allowlist above |
+| `required_capabilities` | array | Every entry must be in the capability allowlist above and declared in top-level `capabilities` |
 
 ## `[[ui_panels]]`
 

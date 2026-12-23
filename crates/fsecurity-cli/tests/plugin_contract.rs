@@ -186,6 +186,10 @@ fn plugin_manifest_satisfies_fcode_host_v2_contract() {
                 ALLOWED_CAPABILITIES.contains(&capability),
                 "{id}: unknown required capability {capability}"
             );
+            assert!(
+                capabilities.contains(capability),
+                "{id}: required capability {capability} is not declared in top-level capabilities"
+            );
         }
     }
     for prompt in ["hack.md", "bounty.md", "sec-audit.md"] {

@@ -117,9 +117,11 @@ against the fcode v1.0.6 host rules (`docs/VERTICAL_PACK_V2.md`):
   `plugin/prompts/bounty.md`.
 
 The pack requests `commands.register`, `tools.register`, `mcp.bridge`,
-`middleware.tool`, `ui.panels`, `vertical.mode` and `process`. Panels use one
-declared plugin command each, because the host runs `source_command` entries
-with their declared args and calls MCP panel tools with `{}`:
+`network`, `middleware.tool`, `ui.panels`, `vertical.mode` and `process`.
+Every mode's `required_capabilities` is a subset of that top-level list.
+Panels use one declared plugin command each, because the host runs
+`source_command` entries with their declared args and calls MCP panel tools
+with `{}`:
 
 | Panel id | Slot | Kind | Refresh | Source |
 | :--- | :--- | :--- | :--- | :--- |
