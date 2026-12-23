@@ -25,3 +25,5 @@
   `/sec-audit` modes and four declarative UI panels.
 - Live loopback E2E test covering scope denial, inside-out audit, outside-in
   probe, SARIF/Markdown/HackerOne exports and MCP stdio JSON-RPC calls.
+- Pinned `release.yml` workflow that builds Linux x64 binaries, packages the
+  plugin pack and `SHA256SUMS.txt`, and publishes a GitHub Release on `v*` tags.

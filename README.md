@@ -137,6 +137,13 @@ with an explicit `{"panel":"<id>"}` argument; its schema enum matches the
 manifest panel ids. `plugin_contract.rs` enforces the host allowlists, one
 source per panel, declared command references and docs lockstep.
 
+## Releases
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`: it re-runs formatting,
+clippy and the test suite, builds the Linux x86_64 `fsecurity` and
+`fsecurity-mcp` binaries, packages them with the plugin pack and docs, writes
+`SHA256SUMS.txt` and publishes a GitHub Release with generated notes.
+
 ## Verification
 
 ```bash
