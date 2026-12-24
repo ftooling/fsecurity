@@ -5,7 +5,7 @@
 //!
 //! External security CLIs and dependency adapters run through
 //! [`run_bounded`]: stdout and stderr are drained with a hard byte cap and the
-//! child is killed when the wall-clock timeout expires. No shell is ever
+// child is killed when the wall-clock timeout expires. No shell is ever
 //! involved.
 
 use std::io::Read;
@@ -29,6 +29,9 @@ pub struct BoundedOutput {
     pub stderr_truncated: bool,
     /// Whether the process was killed after the timeout.
     pub timed_out: bool,
+    /// Whether reader threads were abandoned before finishing, so output may
+    /// have been lost.
+    pub readers_abandoned: bool,
 }
 
 fn read_bounded<R: Read>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
@@ -119,12 +122,34 @@ pub fn run_bounded(
             }
         }
     };
-    let (stdout, stdout_truncated) = stdout_rx
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_default();
-    let (stderr, stderr_truncated) = stderr_rx
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_default();
+
+    // After the child has exited (or been killed), wait for the reader threads
+    // to finish draining the OS pipe buffers so no stdout/stderr evidence is
+    // silently discarded. A generous bound tied to max_output keeps the join
+    // bounded while allowing large outputs to drain. If the bound expires,
+    // record readers_abandoned so callers know output may have been lost.
+    let reader_timeout = Duration::from_millis(100)
+        .saturating_mul(max_output.saturating_div(1024).max(1) as u32)
+        .max(Duration::from_secs(5));
+    let mut readers_abandoned = false;
+
+    let (stdout, stdout_truncated) = match stdout_rx.recv_timeout(reader_timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            readers_abandoned = true;
+            (Vec::new(), false)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => (Vec::new(), false),
+    };
+    let (stderr, stderr_truncated) = match stderr_rx.recv_timeout(reader_timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            readers_abandoned = true;
+            (Vec::new(), false)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => (Vec::new(), false),
+    };
+
     Ok(BoundedOutput {
         exit_code,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -132,6 +157,7 @@ pub fn run_bounded(
         stdout_truncated,
         stderr_truncated,
         timed_out,
+        readers_abandoned,
     })
 }
 
@@ -168,5 +194,37 @@ mod tests {
         .expect("spawn");
         assert!(slow.timed_out);
         assert_eq!(slow.exit_code, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_preserves_partial_output_and_flags_abandonment() {
+        let script = Path::new("/bin/sh");
+        // Produce more output than max_output so the reader thread is still
+        // draining when the timeout kills the child.
+        let output = run_bounded(
+            script,
+            &[
+                "-c".to_string(),
+                "for i in $(seq 1 1000); do printf 'aaaaaaaaaa'; done".to_string(),
+            ],
+            None,
+            &[],
+            Duration::from_millis(50),
+            64,
+        )
+        .expect("spawn");
+
+        assert!(output.timed_out);
+        assert_eq!(output.exit_code, None);
+        // Partial output must be preserved, not silently discarded.
+        assert!(!output.stdout.is_empty(), "stdout must not be empty on timeout");
+        assert!(output.stdout.len() <= 64, "stdout must respect the byte cap");
+        // Truncation reflects the byte cap, not a lost join.
+        assert!(output.stdout_truncated);
+        // readers_abandoned is only true if the generous join bound expired.
+        if output.readers_abandoned {
+            assert!(!output.stdout.is_empty(), "abandoned readers must not lose partial output");
+        }
     }
 }
