@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Furkan Köykıran
+inheritance: true
+
+reviews:
+  tools:
+    clippy:
+      enabled: false
+    osvScanner:
+      enabled: true
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: |
+        Enforce fail-closed Scope Guard checks before any network or target operation.
+        Verify SSRF protection blocks link-local metadata endpoints (including `169.254.169.254`), private/reserved IPs unless explicitly authorized, and redirect bypasses.
+        Enforce strict MCP path-jail validation, secret redaction in logs/reports, and `jiff` for date/time work.
+    - path: "plugin/**"
+      instructions: |
+        Keep MCP manifests, scope instructions, and tool metadata aligned with the actual binary contract and fail-closed safety boundaries.
