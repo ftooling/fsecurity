@@ -51,3 +51,11 @@ tokio = { version = "1", features = [
 ] }
 tempfile = "3"
 libc = "0.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
