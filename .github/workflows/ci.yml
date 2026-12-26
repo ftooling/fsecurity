@@ -39,6 +39,10 @@ jobs:
         run: cargo build --workspace --bins
       - name: Tests including loopback E2E
         run: cargo test --workspace
+      - name: Verify MCP schema lock matches binary output
+        run: |
+          set -euo pipefail
+          diff -u crates/fsecurity-mcp/schema-lock.json <(target/debug/fsecurity-mcp --print-schema-lock)
       - name: Repository hygiene
         run: bash scripts/check-repo-hygiene.sh
 

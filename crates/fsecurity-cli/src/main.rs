@@ -224,12 +224,13 @@ fn render_starter_scope(
          methods = [\"DELETE\"]\n\
          \n\
          [[targets]]\n\
-         name = \"local-lab\"\n\
-         domains = [\"127.0.0.1\"]\n\
-         cidrs = [\"127.0.0.1/32\"]\n\
-         url_prefixes = [\"http://127.0.0.1:8080/\"]\n\
+         name = \"example-placeholder\"\n\
+         domains = [\"example.invalid\"]\n\
+         url_prefixes = [\"https://example.invalid/\"]\n\
          methods = {target_methods}\n\
-         excluded_paths = [\"/admin/shutdown\"]\n"
+         excluded_paths = [\"/admin/shutdown\"]\n\
+         # For an authorized local lab, pass --allow-loopback or add 127.0.0.1/32\n\
+         # with allow_loopback = true explicitly.\n"
     );
     // Fail closed on our own template: it must parse before we write it.
     Scope::parse(&text).map_err(|error| format!("internal starter scope is invalid: {error}"))?;

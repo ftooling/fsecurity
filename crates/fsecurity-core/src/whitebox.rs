@@ -1837,6 +1837,60 @@ fn run_dependency_audit(
 /// # Errors
 ///
 /// Returns [`WhiteboxError`] when the root cannot be opened or walked.
+const INSECURE_PERMISSION_RULE: RuleMeta = RuleMeta {
+    module: "whitebox.permissions",
+    title: "Overly permissive file mode on sensitive configuration file",
+    severity: Severity::Medium,
+    cwe: "CWE-732",
+    owasp: "A05:2021-Security Misconfiguration",
+    description: "A sensitive environment, secret, or private-key file is readable or writable by group/other users on Unix.",
+    remediation: "Restrict permissions to owner-only (chmod 600) and avoid storing secrets inside shared directories.",
+};
+
+#[cfg(unix)]
+fn is_sensitive_config_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == ".env"
+        || lower.starts_with(".env.")
+        || lower.ends_with(".env")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || matches!(
+            lower.as_str(),
+            "id_rsa" | "id_ed25519" | "credentials.json" | "secrets.toml" | "secrets.json"
+        )
+}
+
+#[cfg(unix)]
+fn scan_insecure_permissions(file: &SourceFile, findings: &mut Vec<Finding>, now: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if !is_sensitive_config_name(&file.name) {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(&file.abs) else {
+        return;
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        let draft = INSECURE_PERMISSION_RULE.draft(
+            FindingSource::Whitebox,
+            &file.rel,
+            file.rel.clone(),
+            format!(
+                "{} has Unix mode {:04o} (expected 0600 or stricter)",
+                file.rel, mode
+            ),
+            Some(format!("stat -c '%a %n' {}", file.rel)),
+        );
+        if let Ok(finding) = Finding::build(draft, now) {
+            findings.push(finding);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn scan_insecure_permissions(_file: &SourceFile, _findings: &mut Vec<Finding>, _now: &str) {}
+
 pub fn audit_workspace(
     root: impl AsRef<Path>,
     options: &AuditOptions,
@@ -1860,6 +1914,7 @@ pub fn audit_workspace(
         }
         if options.secrets {
             scan_secrets_in_file(file, &mut findings, &now);
+            scan_insecure_permissions(file, &mut findings, &now);
         }
         if options.sinks {
             scan_sinks_in_file(file, &mut findings, &now);
@@ -2266,5 +2321,31 @@ mod tests {
             report.findings
         );
         assert_eq!(report.files_scanned, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_flags_world_readable_env_and_accepts_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let insecure = root.join("config.env");
+        let secure = root.join("private.env");
+        write(root, "config.env", "APP_NAME=demo\n");
+        write(root, "private.env", "APP_NAME=demo\n");
+        std::fs::set_permissions(&insecure, std::fs::Permissions::from_mode(0o666))
+            .expect("chmod 666");
+        std::fs::set_permissions(&secure, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 600");
+
+        let report = audit_workspace(root, &no_deps()).expect("audit");
+        let perm_findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.cwe.as_deref() == Some("CWE-732"))
+            .collect();
+        assert_eq!(perm_findings.len(), 1, "unexpected: {perm_findings:?}");
+        assert_eq!(perm_findings[0].location.as_deref(), Some("config.env"));
     }
 }
