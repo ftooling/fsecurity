@@ -2,6 +2,11 @@
 
 Thanks for improving `fsecurity`.
 
+The shared way of working (issues, `/assign` and `/unassign`, pull requests,
+review and merge) is defined once in the organization
+[CONTRIBUTING.md](https://github.com/ftooling/.github/blob/main/CONTRIBUTING.md).
+This file holds only the technical rules for `fsecurity`.
+
 ## Development checks
 
 ```bash
@@ -33,7 +38,6 @@ parallel memory pressure low. You can override it in the environment.
 - Never commit real credentials or target data. Test fixtures generate fake
   secrets at runtime and must stay redacted in evidence.
 - No em-dash characters (U+2014) in source, docs, comments or commits.
-- Commit identity is a human author; no AI or bot trailers.
 - Add tests for every behavior change and run the loopback E2E before opening a
   pull request.
 
