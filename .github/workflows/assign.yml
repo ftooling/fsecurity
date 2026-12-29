@@ -1,0 +1,20 @@
+name: Contributor assign
+
+on:
+  # Safe here: this workflow only forwards issue comments to the shared
+  # ftooling/.github workflow. Comment text never reaches a shell here, and
+  # the shared workflow reads it through env variables only.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+
+permissions: {}
+
+jobs:
+  assign:
+    name: Shared /assign and /unassign
+    permissions:
+      contents: read
+      issues: write
+    # Our own organization's workflow, followed on main so one reviewed change
+    # in ftooling/.github reaches every repository without per-repo bumps.
+    uses: ftooling/.github/.github/workflows/assign.yml@main # zizmor: ignore[unpinned-uses]
