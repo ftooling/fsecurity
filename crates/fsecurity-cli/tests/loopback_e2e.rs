@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -90,7 +90,12 @@ impl Drop for TestServer {
 }
 
 fn handle_connection(mut stream: TcpStream, requests: &Arc<Mutex<Vec<String>>>, env_body: &str) {
+    // Winsock accepted sockets inherit the listener's nonblocking mode, so a
+    // read before the request arrives would otherwise return WouldBlock and
+    // answer an empty request.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let deadline = Instant::now() + Duration::from_secs(2);
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -101,6 +106,12 @@ fn handle_connection(mut stream: TcpStream, requests: &Arc<Mutex<Vec<String>>>, 
                 if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
             }
             Err(_) => break,
         }
@@ -228,6 +239,16 @@ fn run_cli(args: &[&str], cwd: &Path, envs: &[(&str, &str)]) -> Output {
 
 fn stdout_text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn assert_cli_success(label: &str, output: &Output) {
+    assert!(
+        output.status.success(),
+        "{label} failed with status {:?}\nstdout: {}\nstderr: {}",
+        output.status.code(),
+        stdout_text(output),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn parse_stdout_json(output: &Output) -> Value {
@@ -500,7 +521,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
         root,
         &[],
     );
-    assert!(checked.status.success());
+    assert_cli_success("scope check allowed", &checked);
     let allowed = parse_stdout_json(&checked);
     assert_eq!(allowed["allowed"], true, "{allowed}");
     assert_eq!(allowed["decision"]["resolved"][0], "127.0.0.1");
@@ -563,11 +584,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
         root,
         &[],
     );
-    assert!(
-        audited.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&audited.stderr)
-    );
+    assert_cli_success("audit workspace", &audited);
     let audit_json = parse_stdout_json(&audited);
     let audit_modules = module_set(&audit_json);
     for expected in [
@@ -642,11 +659,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
             ),
         ],
     );
-    assert!(
-        probed.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&probed.stderr)
-    );
+    assert_cli_success("active deep probe", &probed);
     let probe_json = parse_stdout_json(&probed);
     let probe_modules = module_set(&probe_json);
     for expected in [
@@ -769,11 +782,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
             root,
             &[],
         );
-        assert!(
-            exported.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&exported.stderr)
-        );
+        assert_cli_success("markdown report", &exported);
     }
     let md_one_text = std::fs::read_to_string(&md_one).expect("md one");
     let md_two_text = std::fs::read_to_string(&md_two).expect("md two");
@@ -809,7 +818,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
         root,
         &[],
     );
-    assert!(exported.status.success());
+    assert_cli_success("sarif report", &exported);
     let sarif: Value = serde_json::from_str(&std::fs::read_to_string(&sarif_path).expect("sarif"))
         .expect("sarif json");
     assert_eq!(sarif["version"], "2.1.0");
@@ -863,7 +872,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
         root,
         &[],
     );
-    assert!(exported.status.success());
+    assert_cli_success("h1 report", &exported);
     let h1 = std::fs::read_to_string(&h1_path).expect("h1");
     for needle in [
         "HackerOne-style Disclosure Drafts: loopback-e2e",
@@ -897,11 +906,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
             root,
             &[],
         );
-        assert!(
-            panel_out.status.success(),
-            "panel {panel}: {}",
-            String::from_utf8_lossy(&panel_out.stderr)
-        );
+        assert_cli_success(&format!("panel {panel}"), &panel_out);
         let snapshot = parse_stdout_json(&panel_out);
         assert_eq!(snapshot["schema_version"], 1, "panel {panel}: {snapshot}");
         assert_eq!(snapshot["kind"], kind, "panel {panel}: {snapshot}");
