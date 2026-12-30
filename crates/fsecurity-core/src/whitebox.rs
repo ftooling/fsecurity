@@ -1322,14 +1322,32 @@ fn is_executable_file(candidate: &Path) -> bool {
     candidate.is_file()
 }
 
+fn binary_candidates(binary: &str, windows: bool) -> Vec<String> {
+    let exe_suffix = if windows {
+        ".exe"
+    } else {
+        std::env::consts::EXE_SUFFIX
+    };
+    let mut candidates = vec![format!("{binary}{exe_suffix}")];
+    if windows {
+        for suffix in [".cmd", ".bat", ""] {
+            let candidate = format!("{binary}{suffix}");
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates
+}
+
 fn find_binary_in(binary: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
-    // Windows executables on PATH carry the `.exe` suffix; the constant is
-    // empty on Unix and macOS, so this stays portable without a cfg branch.
-    let exe = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+    let candidates = binary_candidates(binary, cfg!(windows));
     for dir in std::env::split_paths(path_var) {
-        let candidate = dir.join(&exe);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
+        for name in &candidates {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -2233,17 +2251,44 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         write(root, "src/a.py", "print('ok')\n");
+        write(root, "src/b.rs", "fn helper() {}\n");
         write(root, "assets/logo.png", "PNG");
         write(root, "target/generated.rs", "fn main() {}\n");
         #[cfg(unix)]
         {
-            let outside = dir.path().join("outside.txt");
+            let outside_dir = tempfile::tempdir().expect("outside tempdir");
+            let outside = outside_dir.path().join("outside.txt");
             fs::write(&outside, "data").expect("outside");
             std::os::unix::fs::symlink(&outside, root.join("link.txt")).expect("symlink");
         }
         let report = audit_workspace(root, &no_deps()).expect("audit");
         assert_eq!(report.files_scanned, 2);
+        #[cfg(unix)]
         assert!(report.skipped_files >= 2);
+        #[cfg(not(unix))]
+        assert!(report.skipped_files >= 1);
+    }
+
+    #[test]
+    fn binary_candidates_include_windows_script_launchers() {
+        assert_eq!(
+            binary_candidates("npm", true),
+            vec!["npm.exe", "npm.cmd", "npm.bat", "npm"]
+        );
+        assert_eq!(
+            binary_candidates("npm", false),
+            vec![format!("npm{}", std::env::consts::EXE_SUFFIX)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn find_binary_in_finds_windows_cmd_launcher() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let launcher = dir.path().join("npm.cmd");
+        fs::write(&launcher, "@echo off\r\n").expect("write launcher");
+        let found = find_binary_in("npm", dir.path().as_os_str()).expect("find npm.cmd launcher");
+        assert_eq!(found, launcher);
     }
 
     #[test]
