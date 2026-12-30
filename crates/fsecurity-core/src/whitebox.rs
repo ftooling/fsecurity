@@ -1840,6 +1840,7 @@ fn run_dependency_audit(
 /// # Errors
 ///
 /// Returns [`WhiteboxError`] when the root cannot be opened or walked.
+#[cfg(unix)]
 const INSECURE_PERMISSION_RULE: RuleMeta = RuleMeta {
     module: "whitebox.permissions",
     title: "Overly permissive file mode on sensitive configuration file",

@@ -135,11 +135,10 @@ pub fn run_bounded(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn captures_output_and_enforces_cap_and_timeout() {
         let script = Path::new("/bin/sh");
