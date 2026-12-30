@@ -2255,12 +2255,13 @@ mod tests {
         write(root, "assets/logo.png", "PNG");
         write(root, "target/generated.rs", "fn main() {}\n");
         #[cfg(unix)]
-        {
+        let _outside_dir = {
             let outside_dir = tempfile::tempdir().expect("outside tempdir");
             let outside = outside_dir.path().join("outside.txt");
             fs::write(&outside, "data").expect("outside");
             std::os::unix::fs::symlink(&outside, root.join("link.txt")).expect("symlink");
-        }
+            outside_dir
+        };
         let report = audit_workspace(root, &no_deps()).expect("audit");
         assert_eq!(report.files_scanned, 2);
         #[cfg(unix)]
