@@ -241,15 +241,17 @@ fn parse_stdout_json(output: &Output) -> Value {
 }
 
 fn mcp_binary() -> PathBuf {
+    let name = format!("fsecurity-mcp{}", std::env::consts::EXE_SUFFIX);
     let current = std::env::current_exe().expect("current exe");
     for ancestor in current.ancestors() {
-        let candidate = ancestor.join("fsecurity-mcp");
+        let candidate = ancestor.join(&name);
         if candidate.is_file() {
             return candidate;
         }
     }
-    let manifest_candidate =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/fsecurity-mcp");
+    let manifest_candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug")
+        .join(&name);
     assert!(
         manifest_candidate.is_file(),
         "fsecurity-mcp binary not found near {}; run cargo test --workspace",

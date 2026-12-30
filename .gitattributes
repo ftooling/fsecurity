@@ -1,0 +1,4 @@
+# Normalize line endings so every checkout is byte-identical across platforms.
+# Schema-lock files, fixtures and scripts are compared byte-for-byte by tests,
+# so they must stay LF even in Windows checkouts.
+* text=auto eol=lf

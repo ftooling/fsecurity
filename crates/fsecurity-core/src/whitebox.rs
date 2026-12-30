@@ -1323,8 +1323,11 @@ fn is_executable_file(candidate: &Path) -> bool {
 }
 
 fn find_binary_in(binary: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    // Windows executables on PATH carry the `.exe` suffix; the constant is
+    // empty on Unix and macOS, so this stays portable without a cfg branch.
+    let exe = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
     for dir in std::env::split_paths(path_var) {
-        let candidate = dir.join(binary);
+        let candidate = dir.join(&exe);
         if is_executable_file(&candidate) {
             return Some(candidate);
         }

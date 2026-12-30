@@ -796,10 +796,16 @@ fn handle_export_report(context: &ServerContext, args: Value) -> Result<Value, T
     fsecurity_core::write_file_nofollow(&output_path, rendered.as_bytes())
         .map_err(|error| ToolError::new("report_io_error", error.to_string()))?;
     let digest = fsecurity_core::sha256_hex(rendered.as_bytes());
-    let displayed_path = output_path
+    // Report the relative path with forward slashes on every platform so the
+    // wire output is identical on Windows, macOS and Linux.
+    let relative = output_path
         .strip_prefix(context.workspace.as_ref())
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|_| output_path.display().to_string());
+        .unwrap_or(output_path.as_ref());
+    let displayed_path = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
     Ok(json!({
         "ok": true,
         "format": format.as_str(),
