@@ -686,6 +686,7 @@ fn handle_external_tool(context: &ServerContext, args: Value) -> Result<Value, T
     let options = ExternalOptions {
         deep: optional_bool(&args, "deep", false)?,
         severity: optional_str(&args, "severity")?,
+        wordlist: optional_str(&args, "wordlist")?.map(PathBuf::from),
         config: optional_str(&args, "config")?.map(PathBuf::from),
         workspace_root: Some(context.workspace.as_ref().clone()),
         ..ExternalOptions::default()
@@ -1189,6 +1190,10 @@ fn external_tool_schema() -> Map<String, Value> {
             "target": {
                 "type": "string",
                 "description": "Allowlisted URL/domain for network tools or workspace-contained path for local scanners"
+            },
+            "wordlist": {
+                "type": "string",
+                "description": "Optional wordlist file inside the workspace root (ffuf only)"
             },
             "config": {
                 "type": "string",

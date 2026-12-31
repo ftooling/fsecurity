@@ -4,11 +4,12 @@
 //! Bounded subprocess execution without a shell.
 //!
 //! External security CLIs and dependency adapters run through
-//! [`run_bounded`] or [`run_sandboxed`]: stdout and stderr are drained with a
-//! hard byte cap and the child is killed when the wall-clock timeout expires.
-//! No shell is ever involved. [`run_sandboxed`] additionally clears inherited
-//! environment variables and points `HOME`, `XDG_*` and temp directories at an
-//! ephemeral directory that is deleted as soon as the child exits.
+//! [`run_bounded`] or [`run_sandboxed_prepared`]: stdout and stderr are drained
+//! with a hard byte cap and the child is killed when the wall-clock timeout
+//! expires. No shell is ever involved. [`run_sandboxed_prepared`] additionally
+//! clears inherited environment variables and points `HOME`, `XDG_*` and temp
+//! directories at an ephemeral directory that is deleted as soon as the child
+//! exits.
 
 use std::io::Read;
 use std::path::Path;
@@ -153,19 +154,26 @@ pub fn run_bounded(
 /// `LOCALAPPDATA`, `TMPDIR`, `TMP` and `TEMP` are pointed at a per-invocation
 /// temporary directory that is removed when the child finishes. `extra_env`
 /// is applied last. `cwd` fixes the working directory at `workspace_root` when
-/// provided, otherwise at the ephemeral sandbox root.
+/// provided, otherwise at the ephemeral sandbox root. The `prepare` callback
+/// receives the sandbox root directory before the child starts and can
+/// populate isolated caches or configuration inside it.
 ///
 /// # Errors
 ///
-/// Returns an error string when the sandbox or process cannot be created.
-pub fn run_sandboxed(
+/// Returns an error string when the sandbox, staged files or process cannot be
+/// created.
+pub fn run_sandboxed_prepared<F>(
     program: &Path,
     args: &[String],
     workspace_root: Option<&Path>,
     extra_env: &[(&str, &str)],
     timeout: Duration,
     max_output: usize,
-) -> Result<BoundedOutput, String> {
+    prepare: F,
+) -> Result<BoundedOutput, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
     let sandbox = tempfile::Builder::new()
         .prefix("fsecurity-bridge-")
         .tempdir()
@@ -175,6 +183,7 @@ pub fn run_sandboxed(
         std::fs::create_dir(root.join(dir))
             .map_err(|error| format!("cannot initialize ephemeral sandbox: {error}"))?;
     }
+    prepare(root)?;
     let env_dirs = [
         ("HOME", root.to_path_buf()),
         ("USERPROFILE", root.to_path_buf()),
@@ -257,13 +266,14 @@ mod tests {
         )
         .expect("script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let output = run_sandboxed(
+        let output = run_sandboxed_prepared(
             &script,
             &[],
             Some(dir.path()),
             &[("SEMGREP_SEND_METRICS", "off")],
             Duration::from_secs(2),
             4096,
+            |_| Ok(()),
         )
         .expect("sandboxed spawn");
         assert_eq!(output.exit_code, Some(0));

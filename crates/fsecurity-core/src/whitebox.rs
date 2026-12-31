@@ -383,6 +383,18 @@ fn redact_line(line: &str, dotenv: bool) -> String {
     output
 }
 
+/// Redact secret-like values from arbitrary tool output before returning it.
+///
+/// Each line is passed through the same secret and dotenv redaction rules used
+/// for evidence, preserving line boundaries.
+#[must_use]
+pub fn redact_sensitive_text(text: &str) -> String {
+    text.split('\n')
+        .map(|line| redact_line(line, true))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ---------------------------------------------------------------------------
 // Secret scanner
 // ---------------------------------------------------------------------------

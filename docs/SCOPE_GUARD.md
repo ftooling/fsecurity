@@ -110,7 +110,13 @@ configs for `semgrep`, `trivy`, `gitleaks` and `ffuf` must stay inside the
 workspace root. Children run with an ephemeral sandbox `HOME`, `XDG_*` and temp
 directory that is removed on exit, inherited credentials are cleared, and a
 missing binary returns an honest `tool_unavailable` error without fabricated
-output.
+output. Trivy runs with implicit workspace config loading disabled and a
+validated offline vulnerability database copied from the user cache into the
+sandbox while database, check and Java DB updates remain disabled; Nuclei
+update checks stay disabled and installed templates are resolved from
+`NUCLEI_TEMPLATES_DIR`, the Nuclei template config or `~/nuclei-templates` and
+staged into the sandbox configuration and default template path. Captured
+stdout and stderr are redacted for secret-like values before they are returned.
 
 ## Fail-closed properties
 

@@ -46,3 +46,16 @@ fn every_tool_schema_is_an_object_and_server_validates() {
         assert!(definition.description.is_some());
     }
 }
+
+#[test]
+fn external_tool_schema_exposes_ffuf_wordlist() {
+    let spec = tool_specs()
+        .into_iter()
+        .find(|spec| spec.name == "external_tool")
+        .expect("external_tool spec");
+    let schema = spec.schema();
+    assert_eq!(
+        schema["properties"]["wordlist"]["type"].as_str(),
+        Some("string")
+    );
+}

@@ -9,7 +9,8 @@
 //! forbidden flags and declared RPS before binary discovery or spawn. The
 //! runner reports [`ExternalError::ToolUnavailable`] when the binary is not
 //! installed instead of fabricating output, and launches every child through
-//! [`run_sandboxed`] with an ephemeral `HOME`/`XDG_*`/temp environment.
+//! [`run_sandboxed_prepared`] with an ephemeral `HOME`/`XDG_*`/temp
+//! environment.
 //! Network tools require active mode plus `allow_external_tools = true`; local
 //! scanner paths and configs are confined to the configured workspace root.
 
@@ -22,13 +23,13 @@ use url::Url;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::process::run_sandboxed;
+use crate::process::run_sandboxed_prepared;
 use crate::scope::{
     MIN_RPS, ProbeClass, RateLimiter, Scope, ScopeError, domain_matches, is_metadata_host,
     is_valid_domain_pattern, path_matches_prefix,
 };
 use crate::sha256_hex;
-use crate::whitebox::find_binary_in_path;
+use crate::whitebox::{find_binary_in_path, redact_sensitive_text};
 
 /// Maximum captured stdout or stderr bytes from an external tool.
 pub const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -181,6 +182,8 @@ pub struct BridgePolicy {
     pub probe: ProbeClass,
     /// Flag that carries the explicit RPS derived from the scope decision.
     pub rps_flag: Option<&'static str>,
+    /// Optional flag carrying the rate-limit window duration.
+    pub rps_duration_flag: Option<&'static str>,
     /// Flags that must be present in every generated argv.
     pub safe_flags: &'static [&'static str],
     /// Flags that must never appear in a generated argv.
@@ -226,6 +229,7 @@ const NUCLEI_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::ScopeUrl,
     probe: ProbeClass::Active,
     rps_flag: Some("-rl"),
+    rps_duration_flag: Some("-rld"),
     safe_flags: &[
         "-jsonl",
         "-silent",
@@ -275,6 +279,7 @@ const NMAP_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::ScopeUrl,
     probe: ProbeClass::Passive,
     rps_flag: Some("--max-rate"),
+    rps_duration_flag: None,
     safe_flags: &["-sT", "-Pn", "-n", "--max-rate"],
     denied_flags: &["-sS", "-A", "--script", "-p-", "-iL", "-oN", "-oX", "-oG"],
     severity_levels: None,
@@ -290,6 +295,7 @@ const FFUF_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::FfufUrl,
     probe: ProbeClass::Active,
     rps_flag: Some("-rate"),
+    rps_duration_flag: None,
     safe_flags: &["-w", "-rate", "-t", "-of", "json", "-o"],
     denied_flags: &["-recursion", "-H", "-X", "-d", "-cmd"],
     severity_levels: None,
@@ -305,6 +311,7 @@ const SUBFINDER_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::SubfinderDomain,
     probe: ProbeClass::Passive,
     rps_flag: Some("-rate-limit"),
+    rps_duration_flag: None,
     safe_flags: &["-silent", "-rate-limit", "-timeout"],
     denied_flags: &["-config", "-sources", "-all-sources", "-o", "-json"],
     severity_levels: None,
@@ -320,6 +327,7 @@ const HTTPX_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::ScopeUrl,
     probe: ProbeClass::Passive,
     rps_flag: Some("-rate-limit"),
+    rps_duration_flag: None,
     safe_flags: &["-silent", "-json", "-no-color", "-rate-limit", "-timeout"],
     denied_flags: &["-t", "-config", "-proxy", "-o", "-x", "-method", "-X"],
     severity_levels: None,
@@ -335,6 +343,7 @@ const SEMGREP_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::LocalPath,
     probe: ProbeClass::Passive,
     rps_flag: None,
+    rps_duration_flag: None,
     safe_flags: &[
         "scan",
         "--quiet",
@@ -356,10 +365,14 @@ const TRIVY_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::LocalPath,
     probe: ProbeClass::Passive,
     rps_flag: None,
+    rps_duration_flag: None,
     safe_flags: &[
         "fs",
         "--offline-scan",
         "--skip-db-update",
+        "--skip-check-update",
+        "--skip-java-db-update",
+        "--config",
         "--no-progress",
         "--quiet",
         "--format",
@@ -378,6 +391,7 @@ const GITLEAKS_POLICY: BridgePolicy = BridgePolicy {
     target: BridgeTarget::LocalPath,
     probe: ProbeClass::Passive,
     rps_flag: None,
+    rps_duration_flag: None,
     safe_flags: &[
         "dir",
         "--report-format",
@@ -525,13 +539,24 @@ impl ExternalError {
     }
 }
 
-fn format_rps(rps: f64) -> String {
-    let clamped = (rps.clamp(MIN_RPS, crate::scope::MAX_RPS) * 100.0).floor() / 100.0;
-    let clamped = clamped.max(MIN_RPS);
-    if clamped.fract().abs() < 1e-9 {
-        format!("{}", clamped as u64)
+fn nuclei_rate_args(clamped_rps: f64) -> (String, Option<String>) {
+    if !clamped_rps.is_finite() || clamped_rps <= 0.0 {
+        return ("1".to_string(), Some("1s".to_string()));
+    }
+    if clamped_rps >= 1.0 {
+        (format!("{}", (clamped_rps.floor() as u64).max(1)), None)
     } else {
-        format!("{clamped:.2}")
+        let seconds = ((1.0 / clamped_rps) - 1e-9).ceil().max(1.0) as u64;
+        ("1".to_string(), Some(format!("{seconds}s")))
+    }
+}
+
+fn parse_duration_seconds(raw: &str) -> Option<f64> {
+    let seconds = raw.trim().strip_suffix('s')?.parse::<f64>().ok()?;
+    if seconds.is_finite() && seconds > 0.0 {
+        Some(seconds)
+    } else {
+        None
     }
 }
 
@@ -541,6 +566,272 @@ fn floor_rps(rps: f64) -> String {
 
 fn timeout_seconds(scope: &Scope) -> String {
     format!("{}", scope.timeout_ms.div_ceil(1000).max(1))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrivyDbFiles {
+    db: PathBuf,
+    metadata: PathBuf,
+}
+
+fn trivy_cache_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(raw) = std::env::var_os("TRIVY_CACHE_DIR") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            candidates.push(path);
+        }
+    }
+    if let Some(raw) = std::env::var_os("XDG_CACHE_HOME") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            candidates.push(path.join("trivy"));
+        }
+    }
+    if let Some(raw) = std::env::var_os("HOME") {
+        let home = PathBuf::from(raw);
+        if !home.as_os_str().is_empty() {
+            candidates.push(home.join(".cache").join("trivy"));
+            #[cfg(target_os = "macos")]
+            candidates.push(home.join("Library").join("Caches").join("trivy"));
+        }
+    }
+    if let Some(raw) = std::env::var_os("LOCALAPPDATA") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            candidates.push(path.join("trivy"));
+        }
+    }
+    if let Some(raw) = std::env::var_os("USERPROFILE") {
+        let home = PathBuf::from(raw);
+        if !home.as_os_str().is_empty() {
+            candidates.push(home.join(".cache").join("trivy"));
+            candidates.push(home.join("AppData").join("Local").join("trivy"));
+        }
+    }
+    candidates
+}
+
+fn validate_trivy_db_cache(cache_dir: &Path) -> Option<TrivyDbFiles> {
+    let db_dir = cache_dir.join("db");
+    let db = db_dir.join("trivy.db");
+    let metadata = db_dir.join("metadata.json");
+    let db_meta = std::fs::metadata(&db).ok()?;
+    if !db_meta.is_file() || db_meta.len() == 0 {
+        return None;
+    }
+    let metadata_meta = std::fs::metadata(&metadata).ok()?;
+    if !metadata_meta.is_file() || metadata_meta.len() == 0 || metadata_meta.len() > 64 * 1024 {
+        return None;
+    }
+    let content = std::fs::read(&metadata).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&content).ok()?;
+    let version = value
+        .get("Version")
+        .or_else(|| value.get("version"))?
+        .as_u64()?;
+    if version == 0 {
+        return None;
+    }
+    for field in ["NextUpdate", "UpdatedAt", "DownloadedAt"] {
+        if value.get(field).is_some_and(|field| !field.is_string()) {
+            return None;
+        }
+    }
+    Some(TrivyDbFiles { db, metadata })
+}
+
+fn find_trivy_db() -> Option<TrivyDbFiles> {
+    trivy_cache_candidates()
+        .iter()
+        .find_map(|cache| validate_trivy_db_cache(cache))
+}
+
+fn sandbox_trivy_cache_dirs(root: &Path) -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![root.join("Library").join("Caches").join("trivy")]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![root.join("cache").join("trivy")]
+    }
+}
+
+fn copy_trivy_db_into_sandbox(root: &Path, source: &TrivyDbFiles) -> Result<(), String> {
+    for cache_dir in sandbox_trivy_cache_dirs(root) {
+        let db_dir = cache_dir.join("db");
+        std::fs::create_dir_all(&db_dir)
+            .map_err(|error| format!("cannot prepare offline Trivy cache: {error}"))?;
+        std::fs::copy(&source.db, db_dir.join("trivy.db"))
+            .map_err(|error| format!("cannot stage offline Trivy database: {error}"))?;
+        std::fs::copy(&source.metadata, db_dir.join("metadata.json"))
+            .map_err(|error| format!("cannot stage offline Trivy metadata: {error}"))?;
+    }
+    Ok(())
+}
+
+fn stage_trivy_db(root: &Path) -> Result<(), String> {
+    let Some(source) = find_trivy_db() else {
+        return Ok(());
+    };
+    copy_trivy_db_into_sandbox(root, &source)
+}
+
+fn nuclei_config_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(raw) = std::env::var_os("NUCLEI_CONFIG_DIR") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            dirs.push(path);
+        }
+    }
+    if let Some(raw) = std::env::var_os("XDG_CONFIG_HOME") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            dirs.push(path.join("nuclei"));
+        }
+    }
+    if let Some(raw) = std::env::var_os("HOME") {
+        let home = PathBuf::from(raw);
+        if !home.as_os_str().is_empty() {
+            dirs.push(home.join(".config").join("nuclei"));
+            #[cfg(target_os = "macos")]
+            dirs.push(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("nuclei"),
+            );
+        }
+    }
+    if let Some(raw) = std::env::var_os("APPDATA") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            dirs.push(path.join("nuclei"));
+        }
+    }
+    dirs
+}
+
+fn templates_from_nuclei_config(config_dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read(config_dir.join(".templates-config.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let candidate = value
+        .get("nuclei-templates-directory")
+        .and_then(serde_json::Value::as_str)
+        .filter(|candidate| !candidate.is_empty())?;
+    let path = PathBuf::from(candidate);
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        Some(config_dir.join(path))
+    }
+}
+
+fn contains_nuclei_template(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    let mut inspected = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            inspected += 1;
+            if inspected > 16_384 {
+                return false;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file() {
+                let extension = path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(str::to_ascii_lowercase);
+                if matches!(extension.as_deref(), Some("yaml" | "yml")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn validate_nuclei_templates_dir(candidate: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    if !canonical.is_dir() || !contains_nuclei_template(&canonical) {
+        return None;
+    }
+    Some(canonical)
+}
+
+fn resolve_nuclei_templates_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(raw) = std::env::var_os("NUCLEI_TEMPLATES_DIR") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() {
+            candidates.push(path);
+        }
+    }
+    for config_dir in nuclei_config_dirs() {
+        if let Some(path) = templates_from_nuclei_config(&config_dir) {
+            candidates.push(path);
+        }
+    }
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(raw) = std::env::var_os(key) {
+            let home = PathBuf::from(raw);
+            if !home.as_os_str().is_empty() {
+                candidates.push(home.join("nuclei-templates"));
+            }
+        }
+    }
+    candidates
+        .iter()
+        .find_map(|candidate| validate_nuclei_templates_dir(candidate))
+}
+
+fn stage_nuclei_templates(root: &Path, templates: Option<&Path>) -> Result<(), String> {
+    let Some(source) = templates else {
+        return Ok(());
+    };
+    #[cfg(target_os = "macos")]
+    let config_dirs = vec![
+        root.join("config").join("nuclei"),
+        root.join("Library")
+            .join("Application Support")
+            .join("nuclei"),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let config_dirs = vec![root.join("config").join("nuclei")];
+    let config = serde_json::json!({
+        "nuclei-templates-directory": source.display().to_string(),
+    });
+    let config_bytes = serde_json::to_vec(&config)
+        .map_err(|error| format!("cannot encode Nuclei templates config: {error}"))?;
+    for dir in config_dirs {
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("cannot prepare Nuclei config directory: {error}"))?;
+        std::fs::write(dir.join(".templates-config.json"), &config_bytes)
+            .map_err(|error| format!("cannot stage Nuclei templates config: {error}"))?;
+    }
+    let link = root.join("nuclei-templates");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(source, &link)
+            .map_err(|error| format!("cannot stage Nuclei templates: {error}"))?;
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(source, &link).is_err() {
+            // The templates config file remains available when symlink
+            // creation is not permitted on this host.
+        }
+    }
+    Ok(())
 }
 
 fn lexical_normalize(path: &Path) -> Result<PathBuf, ExternalError> {
@@ -680,7 +971,10 @@ fn confine_output(root: &Path, candidate: &Path) -> Result<PathBuf, ExternalErro
     Ok(normalized)
 }
 
-fn authorize_subfinder_domain(scope: &Scope, raw: &str) -> Result<(String, String), ExternalError> {
+fn authorize_subfinder_domain(
+    scope: &Scope,
+    raw: &str,
+) -> Result<(String, String, f64), ExternalError> {
     let domain = raw.trim().trim_end_matches('.').to_ascii_lowercase();
     if domain.is_empty()
         || domain.contains("://")
@@ -710,7 +1004,11 @@ fn authorize_subfinder_domain(scope: &Scope, raw: &str) -> Result<(String, Strin
             .iter()
             .any(|pattern| domain_matches(pattern, &domain))
         {
-            return Ok((domain, target.name.clone()));
+            return Ok((
+                domain,
+                target.name.clone(),
+                target.effective_rps(scope.max_rps),
+            ));
         }
     }
     Err(ScopeError::HostNotAllowed(domain).into())
@@ -809,7 +1107,30 @@ fn validate_bridge_argv(
         let rps: f64 = raw.parse().map_err(|_| {
             ExternalError::Options(format!("{tool} RPS value `{raw}` is not numeric"))
         })?;
-        if !rps.is_finite() || rps < MIN_RPS || rps > plan.max_rps() + 1e-9 {
+        let duration_seconds = if let Some(duration_flag) = policy.rps_duration_flag {
+            if let Some(duration_index) = plan.argv.iter().position(|arg| arg == duration_flag) {
+                let raw_duration = plan.argv.get(duration_index + 1).ok_or_else(|| {
+                    ExternalError::Options(format!(
+                        "{tool} plan is missing value for `{duration_flag}`"
+                    ))
+                })?;
+                Some(parse_duration_seconds(raw_duration).ok_or_else(|| {
+                    ExternalError::Options(format!(
+                        "{tool} rate duration `{raw_duration}` is invalid"
+                    ))
+                })?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let effective_rps = duration_seconds.map_or(rps, |seconds| rps / seconds);
+        if !rps.is_finite()
+            || rps <= 0.0
+            || effective_rps < MIN_RPS - 1e-12
+            || effective_rps > plan.max_rps() + 1e-9
+        {
             return Err(ExternalError::Options(format!(
                 "{tool} RPS value `{raw}` exceeds the authorized rate {}",
                 plan.max_rps()
@@ -1005,7 +1326,6 @@ pub fn plan_external(
                 policy.probe
             };
             let decision = scope.authorize(target, "GET", class)?;
-            let rate = format_rps(decision.clamped_rps());
             let timeout = timeout_seconds(scope);
             plan.target_name = Some(decision.target.clone());
             plan.max_rps_bits = decision.max_rps_bits;
@@ -1020,7 +1340,8 @@ pub fn plan_external(
                         )?,
                         None => "info,low,medium,high,critical".to_string(),
                     };
-                    plan.argv = vec![
+                    let (rate_limit, rate_duration) = nuclei_rate_args(decision.clamped_rps());
+                    let mut argv = vec![
                         "-u".to_string(),
                         decision.url.clone(),
                         "-jsonl".to_string(),
@@ -1031,12 +1352,16 @@ pub fn plan_external(
                         "-exclude-tags".to_string(),
                         "intrusive,exploit,fuzz,dos,destructive".to_string(),
                         "-rl".to_string(),
-                        rate,
+                        rate_limit,
                         "-timeout".to_string(),
                         timeout,
                         "-severity".to_string(),
                         severity,
                     ];
+                    if let Some(duration) = rate_duration {
+                        argv.extend(["-rld".to_string(), duration]);
+                    }
+                    plan.argv = argv;
                 }
                 ExternalTool::Httpx => {
                     plan.argv = vec![
@@ -1126,7 +1451,7 @@ pub fn plan_external(
             plan.sanitized_wordlist = Some(sanitized);
         }
         BridgeTarget::SubfinderDomain => {
-            let (domain, target_name) = authorize_subfinder_domain(scope, target)?;
+            let (domain, target_name, target_rps) = authorize_subfinder_domain(scope, target)?;
             plan.argv = vec![
                 "-d".to_string(),
                 domain,
@@ -1134,10 +1459,10 @@ pub fn plan_external(
                 "-timeout".to_string(),
                 timeout_seconds(scope),
                 "-rate-limit".to_string(),
-                floor_rps(scope.max_rps),
+                floor_rps(target_rps),
             ];
             plan.target_name = Some(target_name);
-            plan.max_rps_bits = scope.max_rps.to_bits();
+            plan.max_rps_bits = target_rps.to_bits();
             plan.budget_units = 1;
         }
         BridgeTarget::LocalPath => {
@@ -1175,6 +1500,8 @@ pub fn plan_external(
                         "--quiet".to_string(),
                         "--offline-scan".to_string(),
                         "--skip-db-update".to_string(),
+                        "--skip-check-update".to_string(),
+                        "--skip-java-db-update".to_string(),
                         "--no-progress".to_string(),
                         "--timeout".to_string(),
                         format!("{timeout}s"),
@@ -1184,13 +1511,14 @@ pub fn plan_external(
                             raw,
                             tool_name,
                             policy.severity_levels.expect("trivy severities"),
-                        )?;
+                        )?
+                        .to_ascii_uppercase();
                         plan.argv.extend(["--severity".to_string(), severity]);
                     }
-                    if let Some(config) = config_resolved {
-                        plan.argv
-                            .extend(["--config".to_string(), config.display().to_string()]);
-                    }
+                    let config_value = config_resolved
+                        .map(|config| config.display().to_string())
+                        .unwrap_or_default();
+                    plan.argv.extend(["--config".to_string(), config_value]);
                 }
                 ExternalTool::Gitleaks => {
                     plan.argv = vec![
@@ -1321,13 +1649,34 @@ pub fn run_external_with_path(
         })?;
     }
     let timeout = Duration::from_millis(scope.timeout_ms.saturating_mul(6).clamp(10_000, 300_000));
-    let output = run_sandboxed(
+    let nuclei_templates = if tool == ExternalTool::Nuclei {
+        resolve_nuclei_templates_dir()
+    } else {
+        None
+    };
+    let nuclei_templates_env = nuclei_templates
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    let mut extra_env: Vec<(&str, &str)> = vec![("SEMGREP_SEND_METRICS", "off")];
+    if let Some(path) = nuclei_templates_env.as_deref() {
+        extra_env.push(("NUCLEI_TEMPLATES_DIR", path));
+    }
+    let output = run_sandboxed_prepared(
         &binary,
         &plan.argv,
         options.workspace_root.as_deref(),
-        &[("SEMGREP_SEND_METRICS", "off")],
+        &extra_env,
         timeout,
         MAX_TOOL_OUTPUT_BYTES,
+        |root| {
+            if tool == ExternalTool::Trivy {
+                stage_trivy_db(root)?;
+            }
+            if tool == ExternalTool::Nuclei {
+                stage_nuclei_templates(root, nuclei_templates.as_deref())?;
+            }
+            Ok(())
+        },
     )
     .map_err(ExternalError::Spawn)?;
     if output.timed_out {
@@ -1342,8 +1691,8 @@ pub fn run_external_with_path(
         binary: binary.display().to_string(),
         argv: plan.argv,
         exit_code: output.exit_code,
-        stdout: output.stdout,
-        stderr: output.stderr,
+        stdout: redact_sensitive_text(&output.stdout),
+        stderr: redact_sensitive_text(&output.stderr),
         stdout_truncated: output.stdout_truncated,
         stderr_truncated: output.stderr_truncated,
     })
@@ -1578,7 +1927,8 @@ methods = ["GET", "HEAD", "OPTIONS"]
             &ExternalOptions::default(),
         )
         .expect("plan");
-        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "1.23"]));
+        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "1"]));
+        assert!(!plan.argv.iter().any(|arg| arg == "-rld"));
         assert!((plan.max_rps() - 1.239).abs() < 1e-9);
 
         let per_target = Scope::parse(&ACTIVE_SCOPE.replace(
@@ -1593,7 +1943,7 @@ methods = ["GET", "HEAD", "OPTIONS"]
             &ExternalOptions::default(),
         )
         .expect("plan");
-        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "1.25"]));
+        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "1"]));
         assert!((plan.max_rps() - 1.25).abs() < 1e-9);
 
         let tiny =
@@ -1605,7 +1955,30 @@ methods = ["GET", "HEAD", "OPTIONS"]
             &ExternalOptions::default(),
         )
         .expect("plan");
-        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "0.01"]));
+        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "1"]));
+        assert!(plan.argv.windows(2).any(|pair| pair == ["-rld", "100s"]));
+        let raw_rl = plan
+            .argv
+            .windows(2)
+            .find_map(|pair| (pair[0] == "-rl").then_some(pair[1].as_str()))
+            .expect("-rl value");
+        assert!(
+            raw_rl.parse::<u64>().is_ok(),
+            "`{raw_rl}` is not an integer"
+        );
+        assert!(1.0 / 100.0 <= plan.max_rps() + 1e-12);
+
+        let half =
+            Scope::parse(&ACTIVE_SCOPE.replace("max_rps = 5.0", "max_rps = 0.5")).expect("scope");
+        let plan = plan_external(
+            ExternalTool::Nuclei,
+            &half,
+            Some("http://127.0.0.1:8080/"),
+            &ExternalOptions::default(),
+        )
+        .expect("plan");
+        assert!(plan.argv.windows(2).any(|pair| pair == ["-rl", "1"]));
+        assert!(plan.argv.windows(2).any(|pair| pair == ["-rld", "2s"]));
     }
 
     #[test]
@@ -1707,6 +2080,7 @@ methods = ["GET"]
 name = "lab"
 domains = ["*.lab.example.test"]
 url_prefixes = ["https://api.lab.example.test/"]
+max_rps = 2.0
 "#;
         let scope = Scope::parse(sub_scope).expect("scope");
         let plan = plan_external(
@@ -1724,8 +2098,9 @@ url_prefixes = ["https://api.lab.example.test/"]
         assert!(
             plan.argv
                 .windows(2)
-                .any(|pair| pair == ["-rate-limit", "4"])
+                .any(|pair| pair == ["-rate-limit", "2"])
         );
+        assert!((plan.max_rps() - 2.0).abs() < 1e-9);
 
         for denied_target in [
             "evil.example.test",
@@ -1828,10 +2203,22 @@ url_prefixes = ["https://api.lab.example.test/"]
                 "--quiet".to_string(),
                 "--offline-scan".to_string(),
                 "--skip-db-update".to_string(),
+                "--skip-check-update".to_string(),
+                "--skip-java-db-update".to_string(),
                 "--no-progress".to_string(),
                 "--timeout".to_string(),
                 "3s".to_string(),
+                "--config".to_string(),
+                String::new(),
             ]
+        );
+        assert_eq!(
+            trivy
+                .argv
+                .iter()
+                .filter(|arg| arg.as_str() == "--config")
+                .count(),
+            1
         );
         let trivy_with_config = plan_external(
             ExternalTool::Trivy,
@@ -1845,6 +2232,30 @@ url_prefixes = ["https://api.lab.example.test/"]
                 "--config",
                 &canonical_root.join("trivy.yaml").display().to_string()
             ]));
+        assert_eq!(
+            trivy_with_config
+                .argv
+                .iter()
+                .filter(|arg| arg.as_str() == "--config")
+                .count(),
+            1
+        );
+        let trivy_severity = plan_external(
+            ExternalTool::Trivy,
+            &scope(),
+            Some("src"),
+            &ExternalOptions {
+                severity: Some("low,high".to_string()),
+                ..base.clone()
+            },
+        )
+        .expect("trivy severity plan");
+        assert!(
+            trivy_severity
+                .argv
+                .windows(2)
+                .any(|pair| pair == ["--severity", "LOW,HIGH"])
+        );
 
         let gitleaks = plan_external(ExternalTool::Gitleaks, &scope(), Some("src"), &base)
             .expect("gitleaks plan");
@@ -2305,5 +2716,119 @@ url_prefixes = ["https://api.lab.example.test/"]
             .expect_err("forbidden executable");
             assert_eq!(error.code(), "invalid_tool_options", "{name}");
         }
+    }
+
+    #[test]
+    fn trivy_offline_cache_is_validated_and_staged() {
+        let source = tempfile::tempdir().expect("source");
+        let cache = source.path().join("trivy");
+        let db_dir = cache.join("db");
+        std::fs::create_dir_all(&db_dir).expect("db dir");
+        std::fs::write(db_dir.join("trivy.db"), b"offline-database").expect("db");
+        std::fs::write(db_dir.join("metadata.json"), r#"{"Version":2}"#).expect("metadata");
+
+        let files = validate_trivy_db_cache(&cache).expect("validated cache");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        copy_trivy_db_into_sandbox(sandbox.path(), &files).expect("stage cache");
+        for cache_dir in sandbox_trivy_cache_dirs(sandbox.path()) {
+            assert_eq!(
+                std::fs::read(cache_dir.join("db").join("trivy.db")).expect("staged db"),
+                b"offline-database"
+            );
+            assert_eq!(
+                std::fs::read(cache_dir.join("db").join("metadata.json")).expect("staged metadata"),
+                br#"{"Version":2}"#
+            );
+        }
+
+        std::fs::write(db_dir.join("metadata.json"), r#"{"Version":0}"#).expect("zero version");
+        assert!(validate_trivy_db_cache(&cache).is_none());
+        std::fs::write(db_dir.join("metadata.json"), "not json").expect("bad json");
+        assert!(validate_trivy_db_cache(&cache).is_none());
+        std::fs::write(db_dir.join("trivy.db"), b"").expect("empty db");
+        std::fs::write(db_dir.join("metadata.json"), r#"{"Version":2}"#).expect("metadata");
+        assert!(validate_trivy_db_cache(&cache).is_none());
+    }
+
+    #[test]
+    fn nuclei_templates_are_validated_and_staged() {
+        let templates = tempfile::tempdir().expect("templates");
+        std::fs::create_dir_all(templates.path().join("http")).expect("http dir");
+        std::fs::write(
+            templates.path().join("http").join("test.yaml"),
+            "id: test
+",
+        )
+        .expect("template");
+        assert!(contains_nuclei_template(templates.path()));
+        let validated = validate_nuclei_templates_dir(templates.path()).expect("validated");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        stage_nuclei_templates(sandbox.path(), Some(&validated)).expect("stage templates");
+
+        let config_path = sandbox
+            .path()
+            .join("config")
+            .join("nuclei")
+            .join(".templates-config.json");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config_path).expect("config"))
+                .expect("config json");
+        assert_eq!(
+            config["nuclei-templates-directory"],
+            validated.display().to_string()
+        );
+        #[cfg(unix)]
+        {
+            let link = sandbox.path().join("nuclei-templates");
+            let metadata = std::fs::symlink_metadata(&link).expect("link metadata");
+            assert!(metadata.file_type().is_symlink());
+            assert_eq!(std::fs::read_link(&link).expect("link target"), validated);
+            assert!(
+                std::fs::read_dir(&link)
+                    .expect("staged templates")
+                    .next()
+                    .is_some()
+            );
+        }
+        stage_nuclei_templates(sandbox.path(), None).expect("no templates");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_run_redacts_secret_output() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let workspace = local_workspace();
+        let root = workspace.path();
+        let bin_dir = tempfile::tempdir().expect("bin dir");
+        let script = bin_dir.path().join("fake-semgrep");
+        let aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+        let stripe = format!("sk_live_{}", "9".repeat(24));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' 'match: {aws}' 'APP_SECRET=supersecretvalue123'\nprintf '%s\\n' 'stderr: token={stripe}' >&2\n"
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let run = run_external(
+            &scope(),
+            &scope().limiter(),
+            ExternalTool::Semgrep,
+            Some("src"),
+            &local_options(root, "rules.yml"),
+            Some(&script),
+        )
+        .expect("run");
+        assert_eq!(run.exit_code, Some(0));
+        assert!(!run.stdout.contains(&aws), "{}", run.stdout);
+        assert!(
+            !run.stdout.contains("supersecretvalue123"),
+            "{}",
+            run.stdout
+        );
+        assert!(run.stdout.contains("<redacted"), "{}", run.stdout);
+        assert!(!run.stderr.contains(&stripe), "{}", run.stderr);
+        assert!(run.stderr.contains("<redacted"), "{}", run.stderr);
     }
 }
