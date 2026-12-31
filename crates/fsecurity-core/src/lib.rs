@@ -35,7 +35,7 @@ pub use tools::{
 };
 pub use whitebox::{
     AdapterStatus, AuditOptions, AuditReport, WhiteboxError, audit_workspace,
-    dependency_adapter_statuses, find_binary, scan_workspace_secrets,
+    dependency_adapter_statuses, find_binary, redact_sensitive_text, scan_workspace_secrets,
 };
 
 /// Crate identifier used by diagnostics.

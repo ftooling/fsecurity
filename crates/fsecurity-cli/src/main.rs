@@ -43,17 +43,23 @@ Run `fsecurity <COMMAND> --help`-style flags on each command for details.
 All network operations require a scope.toml allowlist and fail closed.
 ";
 
-const ALL_EXTERNAL_BINARIES: &[&str] = &[
-    "cargo-audit",
-    "osv-scanner",
-    "npm",
-    "nuclei",
-    "nmap",
-    "ffuf",
-    "subfinder",
-    "httpx",
-    "semgrep",
-];
+const DIAGNOSTIC_BINARIES: &[&str] = &["cargo-audit", "osv-scanner", "npm"];
+
+fn all_external_binaries() -> Vec<&'static str> {
+    DIAGNOSTIC_BINARIES
+        .iter()
+        .copied()
+        .chain(ExternalTool::ALL.iter().map(|tool| tool.binary()))
+        .collect()
+}
+
+fn external_tool_list() -> String {
+    ExternalTool::ALL
+        .iter()
+        .map(|tool| tool.as_str())
+        .collect::<Vec<_>>()
+        .join("|")
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -157,7 +163,7 @@ fn cmd_doctor(args: &[String]) -> Result<ExitCode, String> {
         }
     );
     println!("external tools:");
-    for binary in ALL_EXTERNAL_BINARIES {
+    for binary in all_external_binaries() {
         match find_binary(binary) {
             Some(path) => println!("  {binary:<14} available  {}", path.display()),
             None => {
@@ -1001,13 +1007,15 @@ fn cmd_panel(args: &[String]) -> Result<ExitCode, String> {
 
 fn cmd_external(args: &[String]) -> Result<ExitCode, String> {
     let Some(tool_name) = args.first() else {
-        return Ok(usage_error(
-            "usage: fsecurity external <nuclei|nmap|ffuf|subfinder|httpx|semgrep> --scope scope.toml --target <value> [OPTIONS]",
-        ));
+        return Ok(usage_error(&format!(
+            "usage: fsecurity external <{}> --scope scope.toml --target <value> [OPTIONS]",
+            external_tool_list()
+        )));
     };
     if tool_name == "-h" || tool_name == "--help" {
         println!(
-            "USAGE: fsecurity external <tool> --scope scope.toml --target <value> [--workspace PATH] [--wordlist PATH] [--output PATH] [--config PATH] [--severity LIST] [--deep] [--json]\n\nRequires mode = \"active\" and allow_external_tools = true. Missing binaries return a structured tool_unavailable error; nothing is fabricated."
+            "USAGE: fsecurity external <{}> --scope scope.toml --target <value> [--workspace PATH] [--wordlist PATH] [--output PATH] [--config PATH] [--severity LIST] [--deep] [--json]\n\nRequires mode = \"active\" and allow_external_tools = true. Targets, RPS flags, non-destructive defaults and ephemeral sandbox env are validated declaratively via Scope Guard. Missing binaries return a structured tool_unavailable error; nothing is fabricated.",
+            external_tool_list()
         );
         return Ok(ExitCode::SUCCESS);
     }
@@ -1051,7 +1059,8 @@ fn cmd_external(args: &[String]) -> Result<ExitCode, String> {
             "--json" => json_output = true,
             "-h" | "--help" => {
                 println!(
-                    "USAGE: fsecurity external <tool> --scope scope.toml --target <value> [--workspace PATH] [--wordlist PATH] [--output PATH] [--config PATH] [--severity LIST] [--deep] [--json]"
+                    "USAGE: fsecurity external <{}> --scope scope.toml --target <value> [--workspace PATH] [--wordlist PATH] [--output PATH] [--config PATH] [--severity LIST] [--deep] [--json]",
+                    external_tool_list()
                 );
                 return Ok(ExitCode::SUCCESS);
             }

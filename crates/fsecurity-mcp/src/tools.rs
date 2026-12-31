@@ -13,6 +13,7 @@ use fsecurity_core::findings::{
 use fsecurity_core::panel::{Badge, PanelAction, PanelSnapshot, StatusItem, Tone};
 use fsecurity_core::report::{ReportFormat, export_report};
 use fsecurity_core::scope::{ProbeClass, RateLimiter, Scope, ScopeError};
+use fsecurity_core::tools::{ExternalError, ExternalOptions, ExternalTool, run_external};
 use fsecurity_core::whitebox::{
     AuditOptions, WhiteboxError, audit_workspace, scan_workspace_secrets,
 };
@@ -676,6 +677,36 @@ fn handle_check_cors_headers(context: &ServerContext, args: Value) -> Result<Val
     }))
 }
 
+fn handle_external_tool(context: &ServerContext, args: Value) -> Result<Value, ToolError> {
+    let scope = scope_required(context)?;
+    let raw_tool = required_str(&args, "tool")?;
+    let tool =
+        ExternalTool::parse(&raw_tool).map_err(|error| ToolError::invalid(error.to_string()))?;
+    let target = required_str(&args, "target")?;
+    let options = ExternalOptions {
+        deep: optional_bool(&args, "deep", false)?,
+        severity: optional_str(&args, "severity")?,
+        wordlist: optional_str(&args, "wordlist")?.map(PathBuf::from),
+        config: optional_str(&args, "config")?.map(PathBuf::from),
+        workspace_root: Some(context.workspace.as_ref().clone()),
+        ..ExternalOptions::default()
+    };
+    let run = run_external(
+        &scope,
+        &context.limiter,
+        tool,
+        Some(&target),
+        &options,
+        None,
+    )
+    .map_err(|error: ExternalError| ToolError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+        details: Some(error.to_json()),
+    })?;
+    Ok(json!({ "ok": true, "run": run }))
+}
+
 fn handle_record_finding(context: &ServerContext, args: Value) -> Result<Value, ToolError> {
     let severity_raw = required_str(&args, "severity")?;
     let severity = Severity::parse(&severity_raw).map_err(ToolError::invalid)?;
@@ -1143,6 +1174,45 @@ fn check_cors_headers_schema() -> Map<String, Value> {
     }))
 }
 
+fn external_tool_schema() -> Map<String, Value> {
+    let tools: Vec<Value> = ExternalTool::ALL
+        .iter()
+        .map(|tool| Value::String(tool.as_str().to_string()))
+        .collect();
+    schema_of(json!({
+        "type": "object",
+        "properties": {
+            "tool": {
+                "type": "string",
+                "enum": tools,
+                "description": "Declared external bridge to run through Scope Guard"
+            },
+            "target": {
+                "type": "string",
+                "description": "Allowlisted URL/domain for network tools or workspace-contained path for local scanners"
+            },
+            "wordlist": {
+                "type": "string",
+                "description": "Optional wordlist file inside the workspace root (ffuf only)"
+            },
+            "config": {
+                "type": "string",
+                "description": "Optional local rule/config file inside the workspace root (semgrep, trivy, gitleaks only)"
+            },
+            "severity": {
+                "type": "string",
+                "description": "Optional comma-separated severity filter (nuclei, trivy only)"
+            },
+            "deep": {
+                "type": "boolean",
+                "description": "Enable deep probes (nuclei only, requires allow_deep)"
+            }
+        },
+        "required": ["tool", "target"],
+        "additionalProperties": false
+    }))
+}
+
 fn record_finding_schema() -> Map<String, Value> {
     schema_of(json!({
         "type": "object",
@@ -1258,6 +1328,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             network: true,
             schema: check_cors_headers_schema,
             handler: handle_check_cors_headers,
+        },
+        ToolSpec {
+            name: "external_tool",
+            description: "Run a declared external security CLI (semgrep, nuclei, trivy, gitleaks and the other registered bridges) through Scope Guard with typed argv, declarative RPS and non-destructive flags, workspace-confined paths/configs and an ephemeral sandboxed environment.",
+            read_only: false,
+            network: true,
+            schema: external_tool_schema,
+            handler: handle_external_tool,
         },
         ToolSpec {
             name: "record_finding",

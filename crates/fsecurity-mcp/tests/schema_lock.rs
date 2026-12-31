@@ -19,7 +19,7 @@ fn checked_in_schema_lock_matches_registry() {
         SCHEMA_LOCK_JSON.trim_end(),
         "regenerate schema-lock.json with `cargo run -p fsecurity-mcp -- --print-schema-lock` and review the diff"
     );
-    assert_eq!(lock.tools.len(), 10);
+    assert_eq!(lock.tools.len(), 11);
 }
 
 #[test]
@@ -45,4 +45,17 @@ fn every_tool_schema_is_an_object_and_server_validates() {
         let definition = spec.definition();
         assert!(definition.description.is_some());
     }
+}
+
+#[test]
+fn external_tool_schema_exposes_ffuf_wordlist() {
+    let spec = tool_specs()
+        .into_iter()
+        .find(|spec| spec.name == "external_tool")
+        .expect("external_tool spec");
+    let schema = spec.schema();
+    assert_eq!(
+        schema["properties"]["wordlist"]["type"].as_str(),
+        Some("string")
+    );
 }

@@ -97,6 +97,27 @@ charges one unit of the shared `max_requests` budget before resolving and is
 annotated as a network tool for that reason; invalid arguments do not consume
 budget. Literal IP URLs need no DNS lookup.
 
+## External tool bridges
+
+The `external_tool` MCP tool and CLI bridges cover `nuclei`, `nmap`, `ffuf`,
+`subfinder`, `httpx`, `semgrep`, `trivy` and `gitleaks`. Every bridge uses
+typed argv with no shell, validates its plan before binary discovery or spawn,
+and enforces declarative per-target RPS from the matched scope target (clamped
+downward to the tool's accepted precision). Tools default to non-destructive
+mode; only `nuclei` supports opt-in deep mode and payload-carrying or
+destructive flags are denied for all others. Local targets, wordlists and
+configs for `semgrep`, `trivy`, `gitleaks` and `ffuf` must stay inside the
+workspace root. Children run with an ephemeral sandbox `HOME`, `XDG_*` and temp
+directory that is removed on exit, inherited credentials are cleared, and a
+missing binary returns an honest `tool_unavailable` error without fabricated
+output. Trivy runs with implicit workspace config loading disabled and a
+validated offline vulnerability database copied from the user cache into the
+sandbox while database, check and Java DB updates remain disabled; Nuclei
+update checks stay disabled and installed templates are resolved from
+`NUCLEI_TEMPLATES_DIR`, the Nuclei template config or `~/nuclei-templates` and
+staged into the sandbox configuration and default template path. Captured
+stdout and stderr are redacted for secret-like values before they are returned.
+
 ## Fail-closed properties
 
 - DNS rebinding: resolution happens inside `authorize`; the client is pinned

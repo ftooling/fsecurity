@@ -151,7 +151,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_registry_validates_and_lists_ten_tools() {
+    fn default_registry_validates_and_lists_eleven_tools() {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = FsecurityMcpServer::from_paths(Some(dir.path().to_path_buf()), None, None)
             .expect("server");
@@ -165,6 +165,7 @@ mod tests {
                 "scan_secrets",
                 "probe_http_surface",
                 "check_cors_headers",
+                "external_tool",
                 "record_finding",
                 "list_findings",
                 "export_report",
