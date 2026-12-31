@@ -1807,6 +1807,7 @@ url_prefixes = ["https://api.lab.example.test/"]
     fn trivy_and_gitleaks_plans_are_offline_non_destructive_and_confined() {
         let dir = local_workspace();
         let root = dir.path();
+        let canonical_root = std::fs::canonicalize(root).expect("canonical workspace root");
         let base = ExternalOptions {
             workspace_root: Some(root.to_path_buf()),
             ..ExternalOptions::default()
@@ -1819,7 +1820,7 @@ url_prefixes = ["https://api.lab.example.test/"]
             trivy.argv,
             vec![
                 "fs".to_string(),
-                root.join("src").display().to_string(),
+                canonical_root.join("src").display().to_string(),
                 "--scanners".to_string(),
                 "vuln,secret,misconfig".to_string(),
                 "--format".to_string(),
@@ -1839,12 +1840,11 @@ url_prefixes = ["https://api.lab.example.test/"]
             &local_options(root, "trivy.yaml"),
         )
         .expect("trivy config plan");
-        assert!(
-            trivy_with_config
-                .argv
-                .windows(2)
-                .any(|pair| pair == ["--config", &root.join("trivy.yaml").display().to_string()])
-        );
+        assert!(trivy_with_config.argv.windows(2).any(|pair| pair
+            == [
+                "--config",
+                &canonical_root.join("trivy.yaml").display().to_string()
+            ]));
 
         let gitleaks = plan_external(ExternalTool::Gitleaks, &scope(), Some("src"), &base)
             .expect("gitleaks plan");
@@ -1854,7 +1854,7 @@ url_prefixes = ["https://api.lab.example.test/"]
             gitleaks.argv,
             vec![
                 "dir".to_string(),
-                root.join("src").display().to_string(),
+                canonical_root.join("src").display().to_string(),
                 "--report-format".to_string(),
                 "sarif".to_string(),
                 "--report-path".to_string(),
@@ -1876,7 +1876,7 @@ url_prefixes = ["https://api.lab.example.test/"]
         assert!(gitleaks_with_config.argv.windows(2).any(|pair| pair
             == [
                 "--config",
-                &root.join(".gitleaks.toml").display().to_string()
+                &canonical_root.join(".gitleaks.toml").display().to_string()
             ]));
     }
 
