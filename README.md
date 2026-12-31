@@ -33,14 +33,17 @@ Dark `#090D12` and Bone Light `#F4F5F7`.
   deep open-redirect, method policy and authenticated baseline diffing, and
   TLS certificate hygiene via rustls with a capturing verifier.
 - **Safe external CLI adapters** (`tools`): `nuclei`, `nmap`, `ffuf`,
-  `subfinder`, `httpx`, `semgrep` with typed argv (never a shell), scope
-  validation before spawn, workspace-confined wordlists/configs and honest
+  `subfinder`, `httpx`, `semgrep`, `trivy` and `gitleaks` with typed argv
+  (never a shell), declarative per-target RPS enforcement and non-destructive
+  mode by default, scope validation before spawn, workspace-confined
+  wordlists/configs, an ephemeral sandbox environment, and honest
   `tool_unavailable` errors when a binary is missing. `ffuf` targets must end in
   a single `/FUZZ` leaf; the wordlist is validated to safe single path tokens
   and passed as a sanitized snapshot, and one request budget unit is reserved
   per wordlist line.
-- **Native MCP server** (`fsecurity-mcp`): ten typed tools with a SHA-256
-  `schema-lock.json`; the server refuses to start when a schema drifts.
+- **Native MCP server** (`fsecurity-mcp`): eleven typed tools including
+  `external_tool`, with a SHA-256 `schema-lock.json`; the server refuses to
+  start when a schema drifts.
 - **`fcode` plugin pack** (`plugin/fcode-plugin.toml`): `/hack`, `/bounty` and
   `/sec-audit` modes plus four declarative UI panels using the shared panel
   wire contract v1.
@@ -91,6 +94,7 @@ gates below are set in the server process.
 | `check_cors_headers` | Scope-gated active CORS reflection check |
 | `record_finding` | Add a verified finding with dedup key and proof hash |
 | `list_findings` | Filtered ledger listing with severity counts |
+| `external_tool` | Run a declared external CLI bridge through Scope Guard with typed argv, declarative RPS, workspace-confined configs and non-destructive defaults |
 | `export_report` | Deterministic `md`, `sarif` or `h1` export inside the workspace root |
 | `panel_snapshot` | Shared wire-contract panel JSON (`scope_guard_status`, `findings_table`, `attack_surface`, `report_actions`) |
 
@@ -169,7 +173,7 @@ workspace in a temporary directory and drives the real `fsecurity` and
 4. Markdown export is byte-for-byte deterministic across runs, SARIF 2.1.0
    parses with `fsecurity/v1` fingerprints, HackerOne drafts contain the
    required sections, and no raw secret or auth token leaks;
-5. all ten MCP tools work over real stdio JSON-RPC, including fail-closed
+5. all eleven MCP tools work over real stdio JSON-RPC, including fail-closed
    scope errors, workspace path confinement and bounded panel snapshots.
 
 ## Layout

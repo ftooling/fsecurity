@@ -455,6 +455,16 @@ impl ScopeDecision {
         f64::from_bits(self.max_rps_bits)
     }
 
+    /// Conservative RPS value for external CLI flags.
+    ///
+    /// Floors to 0.01 steps inside `[MIN_RPS, MAX_RPS]` so the rate passed to a
+    /// tool never exceeds the authorized per-target limit.
+    #[must_use]
+    pub fn clamped_rps(&self) -> f64 {
+        let rps = self.max_rps().clamp(MIN_RPS, MAX_RPS);
+        ((rps * 100.0).floor() / 100.0).max(MIN_RPS)
+    }
+
     /// Socket addresses to pin for DNS-safe connections.
     #[must_use]
     pub fn pinned_sockets(&self) -> Vec<std::net::SocketAddr> {

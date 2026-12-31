@@ -975,6 +975,7 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
             "scan_secrets",
             "probe_http_surface",
             "check_cors_headers",
+            "external_tool",
             "record_finding",
             "list_findings",
             "export_report",
@@ -1007,6 +1008,28 @@ methods = ["GET", "HEAD", "OPTIONS", "TRACE"]
     );
     assert_eq!(denied["ok"], false);
     assert_eq!(denied["error"]["code"], "prefix_not_allowed");
+
+    let (is_error, bridge_denied) = rpc.call(
+        "external_tool",
+        json!({ "tool": "trivy", "target": "vuln-workspace" }),
+    );
+    assert!(
+        is_error,
+        "external_tool must fail closed without allow_external_tools: {bridge_denied}"
+    );
+    assert_eq!(bridge_denied["ok"], false);
+    assert_eq!(bridge_denied["error"]["code"], "external_tools_not_allowed");
+
+    let (is_error, bridge_invalid) = rpc.call(
+        "external_tool",
+        json!({ "tool": "powershell", "target": "vuln-workspace" }),
+    );
+    assert!(
+        is_error,
+        "unknown bridge must fail closed: {bridge_invalid}"
+    );
+    assert_eq!(bridge_invalid["ok"], false);
+    assert_eq!(bridge_invalid["error"]["code"], "invalid_arguments");
 
     let (is_error, audited) = rpc.call(
         "audit_workspace",

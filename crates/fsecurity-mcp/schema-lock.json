@@ -4,6 +4,7 @@
     "audit_workspace": "e568a465aa67bb90de9bd56cfb1299b94f8756157e3c1b556c8d7ae0ad21685c",
     "check_cors_headers": "028de6df216f8fc28d2bfa968cdbbd614e99ec3f5204a2418c7a595da38b915a",
     "export_report": "f82dc474ce857d5342b0e3cfa328ef7bebcffcbafa6b4b7d2bfba717662d6ffd",
+    "external_tool": "3486efd04af5e3bd068740c39ee307965dff6faa4f64bb4619d5fe2b17de0778",
     "list_findings": "d56bcb3ffc5a7d5c580c49893f9873fcc4547fcc2fde05a11046d9bac42ab956",
     "panel_snapshot": "3e86e17fc43967ec8e782a38584cf7e00343a20c4feb3b2dc0685d0e8a86de29",
     "probe_http_surface": "726e6d2772255080fd80545ea40428b9a745444de84977a9bfa8114eec218bb7",

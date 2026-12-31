@@ -19,7 +19,7 @@ fn checked_in_schema_lock_matches_registry() {
         SCHEMA_LOCK_JSON.trim_end(),
         "regenerate schema-lock.json with `cargo run -p fsecurity-mcp -- --print-schema-lock` and review the diff"
     );
-    assert_eq!(lock.tools.len(), 10);
+    assert_eq!(lock.tools.len(), 11);
 }
 
 #[test]

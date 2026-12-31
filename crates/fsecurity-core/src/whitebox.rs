@@ -1308,6 +1308,12 @@ pub fn find_binary(binary: &str) -> Option<PathBuf> {
     find_binary_in(binary, &path_var)
 }
 
+/// Find a bare executable in an explicit `PATH` value.
+#[must_use]
+pub fn find_binary_in_path(binary: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    find_binary_in(binary, path_var)
+}
+
 #[cfg(unix)]
 fn is_executable_file(candidate: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
