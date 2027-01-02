@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Furkan Köykıran
+
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  triage:
+    name: Triage labels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Apply needs-triage and keyword labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          case "${ISSUE_ACTOR}" in
+            *'[bot]') exit 0 ;;
+          esac
+          case "${ISSUE_NUMBER}" in
+            ''|*[!0-9]*) echo "invalid issue number" >&2; exit 1 ;;
+          esac
+
+          labels=("needs-triage")
+
+          # Normalize title and body into lowercase tokens so shell pattern
+          # matching never reads untrusted text as code or option flags.
+          text="$(printf '%s\n%s\n' "${ISSUE_TITLE}" "${ISSUE_BODY}" \
+            | tr '[:upper:]' '[:lower:]' \
+            | tr -c 'a-z0-9' ' ')"
+
+          for token in ${text}; do
+            case "${token}" in
+              linux|ubuntu|debian) labels+=("linux") ;;
+              windows|win32|wsl) labels+=("windows") ;;
+              macos|darwin) labels+=("macos") ;;
+              docs) labels+=("docs") ;;
+              documentation) labels+=("documentation") ;;
+              security|vulnerability|cve) labels+=("security") ;;
+              ux|usability|accessibility) labels+=("ux") ;;
+              ci|workflow|workflows) labels+=("ci") ;;
+              enhancement|feature) labels+=("enhancement") ;;
+              bug|regression|crash) labels+=("bug") ;;
+            esac
+          done
+
+          # Normalize and match "mac os" / "os x" phrases without substring
+          # matching inside unrelated words.
+          padded=" $(printf '%s' "${text}" | tr -s '[:space:]' ' ') "
+          case "${padded}" in
+            *" mac os "*|*" os x "*) labels+=("macos") ;;
+          esac
+
+          # Deduplicate before calling the API.
+          unique="$(printf '%s\n' "${labels[@]}" | awk 'NF && !seen[$0]++')"
+          failed=0
+          while IFS= read -r label; do
+            [ -n "${label}" ] || continue
+            if ! gh issue edit "${ISSUE_NUMBER}" --add-label "${label}" >/dev/null; then
+              echo "failed to add label: ${label}" >&2
+              failed=1
+            fi
+          done <<<"${unique}"
+          exit "${failed}"
