@@ -35,7 +35,7 @@ pub use tools::{
 };
 pub use whitebox::{
     AdapterStatus, AuditOptions, AuditReport, WhiteboxError, audit_workspace,
-    dependency_adapter_statuses, find_binary, scan_workspace_secrets,
+    dependency_adapter_statuses, find_binary, redact_sensitive_text, scan_workspace_secrets,
 };
 
 /// Crate identifier used by diagnostics.
@@ -56,24 +56,67 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     output
 }
 
-/// Write bytes to `path` without following a final symbolic link.
+/// Write bytes to `path` without following any symbolic link in the path.
 ///
-/// On Unix the file is opened with `O_NOFOLLOW`, so a symlink at the final
-/// component fails instead of writing to its target.
+/// On Unix every parent directory component is opened with `O_NOFOLLOW | O_DIRECTORY`,
+/// so a symlink anywhere in the path fails instead of being followed. The final
+/// component is opened with `O_NOFOLLOW`, so a symlink at the final component
+/// also fails instead of writing to its target.
 ///
 /// # Errors
 ///
 /// Returns the underlying [`std::io::Error`] when opening or writing fails.
 pub fn write_file_nofollow(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
+
+        let mut parent = std::fs::OpenOptions::new();
+        parent.read(true);
+        parent.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY);
+
+        let mut components = path.components();
+        let mut dir_fd = None;
+
+        while let Some(component) = components.next() {
+            if let std::path::Component::Normal(name) = component {
+                let fd = match &dir_fd {
+                    Some(fd) => std::os::unix::fs::FileExt::open_at(fd, name, &parent)?,
+                    None => std::fs::File::open(name)?,
+                };
+                let metadata = fd.metadata()?;
+                if !metadata.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        "path component is not a directory",
+                    ));
+                }
+                dir_fd = Some(fd);
+            }
+        }
+
+        drop(dir_fd);
+
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
         options.custom_flags(libc::O_NOFOLLOW);
+
+        let mut file = match &dir_fd {
+            Some(fd) => std::os::unix::fs::FileExt::open_at(fd, path.file_name().unwrap_or_default(), &options)?,
+            None => options.open(path)?,
+        };
+        file.write_all(bytes)?;
+        file.flush()
     }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.flush()
+
+    #[cfg(not(unix))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file = options.open(path)?;
+        file.write_all(bytes)?;
+        file.flush()
+    }
 }
