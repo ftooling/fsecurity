@@ -15,7 +15,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read
       issues: write
     steps:
       - name: Apply needs-triage and keyword labels
@@ -60,14 +59,19 @@ jobs:
 
           # Normalize and match "mac os" / "os x" phrases without substring
           # matching inside unrelated words.
-          padded=" $(printf '%s' "${text}") "
+          padded=" $(printf '%s' "${text}" | tr -s '[:space:]' ' ') "
           case "${padded}" in
             *" mac os "*|*" os x "*) labels+=("macos") ;;
           esac
 
           # Deduplicate before calling the API.
           unique="$(printf '%s\n' "${labels[@]}" | awk 'NF && !seen[$0]++')"
+          failed=0
           while IFS= read -r label; do
             [ -n "${label}" ] || continue
-            gh issue edit "${ISSUE_NUMBER}" --add-label "${label}" >/dev/null 2>&1 || true
+            if ! gh issue edit "${ISSUE_NUMBER}" --add-label "${label}" >/dev/null; then
+              echo "failed to add label: ${label}" >&2
+              failed=1
+            fi
           done <<<"${unique}"
+          exit "${failed}"
